@@ -1,0 +1,77 @@
+# Check the SDK: the syntax of the scripts, the generated files, and a
+# build of the sysroot with the tests in the kernel model.
+#
+# The workflow runs for each pull request and each push to main. A change
+# to the documentation only does not start it.
+name: check
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['CONTRIBUTING.md', 'README.md', 'docs/**', '.docs/**', 'mkdocs.yml', '.github/workflows/docs.yml', '.github/workflows/auto-assign.yml', 'LICENSE*']
+  pull_request:
+    paths-ignore: ['CONTRIBUTING.md', 'README.md', 'docs/**', '.docs/**', 'mkdocs.yml', '.github/workflows/docs.yml', '.github/workflows/auto-assign.yml', 'LICENSE*']
+  workflow_dispatch:
+    inputs:
+      picolibc_ref:
+        description: 'The clang-retro/picolibc branch or tag to build'
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The picolibc that has libos/xbox.
+  PICOLIBC_REF: ${{ inputs.picolibc_ref || 'main' }}
+
+jobs:
+  # Fast checks that need no toolchain.
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Shell syntax
+        run: |
+          sh -n build-sysroot.sh
+          sh -n tests/run-tests.sh
+      - name: Python syntax
+        run: python3 -m py_compile tools/*.py
+      - name: The generated files match kernel/xboxkrnl.spec
+        run: |
+          python3 tools/gen-xboxkrnl.py
+          git diff --exit-code include/xboxkrnl/exports.h kernel/xboxkrnl.def
+
+  # Build the sysroot with the nightly toolchain and run the tests.
+  test:
+    needs: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install meson, ninja and unicorn
+        run: pip install meson ninja unicorn
+      - name: Install the clang-retro toolchain
+        run: |
+          curl -fsSL https://clang-retro.github.io/install.sh | sh -s -- -p "$HOME/cr" atari
+          echo "$HOME/cr/bin" >> "$GITHUB_PATH"
+      - name: Get picolibc and compiler-rt
+        run: |
+          git clone --depth 1 --branch "$PICOLIBC_REF" https://github.com/clang-retro/picolibc "$RUNNER_TEMP/picolibc"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/clang-retro/llvm "$RUNNER_TEMP/llvm"
+          git -C "$RUNNER_TEMP/llvm" sparse-checkout set compiler-rt cmake llvm/cmake
+      - name: Build the sysroot
+        run: |
+          BIN="$HOME/cr/bin" LLVM_SRC="$RUNNER_TEMP/llvm" PICOLIBC_SRC="$RUNNER_TEMP/picolibc" \
+            WORK="$RUNNER_TEMP/build" ./build-sysroot.sh "$HOME/cr/i686-xbox"
+          cp cfg/xbox.cfg "$HOME/cr/bin/"
+      - name: Run the tests
+        run: CC="$HOME/cr/bin/clang" CFG="$HOME/cr/bin/xbox.cfg" sh tests/run-tests.sh
