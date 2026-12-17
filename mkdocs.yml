@@ -1,0 +1,33 @@
+# The documentation site: https://clang-retro.github.io/xbox-sdk/
+# Build it with `pip install -r .docs/requirements.txt` and `mkdocs serve`.
+INHERIT: .docs/base.yml
+site_name: Xbox SDK
+site_description: Original Xbox programs (XBE) with clang
+site_url: https://clang-retro.github.io/xbox-sdk/
+repo_url: https://github.com/clang-retro/xbox-sdk
+repo_name: clang-retro/xbox-sdk
+edit_uri: ""
+hooks:
+  - .docs/hooks.py
+
+extra:
+  retro:
+    doxygen: .docs/Doxyfile
+    github: clang-retro/xbox-sdk
+    branch: main
+    pages:
+      README.md: index.md
+      CONTRIBUTING.md: contributing.md
+
+nav:
+  - "Home": index.md
+  - "Using the SDK": using.md
+  - "The kernel interface": kernel.md
+  - "The XBE format and pe2xbe": xbe.md
+  - "Tests and the kernel model": testing.md
+  - "Building the sysroot": building.md
+  - "Not there yet": status.md
+  - "Contributing": contributing.md
+  - "License": license.md
+  - API reference: api/index.html
+  - "All clang-retro projects": https://clang-retro.github.io/
