@@ -1,0 +1,10 @@
+# Never commit Microsoft XDK files, Xbox BIOS, EEPROM or disk images, or
+# Xbox discs: they cannot be redistributed.
+*.bin
+*.iso
+*.qcow2
+*.xiso
+/build-xbox/
+/tests-out/
+__pycache__/
+/site/
