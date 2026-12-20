@@ -92,6 +92,24 @@ void __xbox_console_write(const char *text, size_t length);
 
 The standard input has no data: a read gets the end of the file.
 
+## C++
+
+The sysroot has libc++, libc++abi and libunwind. Use `clang++` with the
+same config file. The config file gives `-stdlib=libc++` and links the
+C++ libraries. C++26 (`-std=c++2c`) is available:
+
+```sh
+clang++ --config=xbox.cfg -std=c++2c -O2 game.cpp -o game.exe
+python3 tools/pe2xbe.py game.exe -o default.xbe
+```
+
+These parts of C++ operate: the containers and algorithms, `std::format`,
+ranges, coroutines, exceptions, RTTI, iostreams on the standard streams
+and on files, `<filesystem>` (paths such as `E:\\save\\game.dat`),
+`std::chrono::system_clock` and `std::chrono::steady_clock`. These parts
+are not there: threads (`std::thread`, `std::mutex`) and
+`std::random_device`.
+
 ## Call the kernel
 
 Include `<xboxkrnl/xboxkrnl.h>` to call the kernel directly. It declares

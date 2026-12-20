@@ -20,6 +20,7 @@ drive). The exit status is 0 when the program goes back to the dashboard
 
 import argparse
 import datetime
+import fnmatch
 import os
 import shutil
 import struct
@@ -49,6 +50,8 @@ PERF_FREQUENCY = 733333333
 NT_EPOCH = 116444736000000000
 
 STATUS_SUCCESS = 0
+STATUS_NO_MORE_FILES = 0x80000006
+STATUS_BUFFER_OVERFLOW = 0x80000005
 STATUS_TIMEOUT = 0x102
 STATUS_END_OF_FILE = 0xC0000011
 STATUS_NO_SUCH_FILE = 0xC000000F
@@ -98,6 +101,8 @@ class OpenFile:
         self.is_dir = is_dir
         self.fobj = fobj
         self.delete_on_close = False
+        self.entries = None  # The names of a directory, for its queries.
+        self.next_entry = 0
 
 
 def c_format(fmt, next_arg, read_string):
@@ -822,6 +827,51 @@ class Kernel:
         return self.k_NtCreateFile(args, handle_ptr, access, attributes, iosb,
                                    0, 0, share, 1, options)
 
+    def k_NtQueryDirectoryFile(self, args, handle, event, apc, ctx, iosb, buf,
+                               length, info_class, mask, restart, *_):
+        """Give the next entry of a directory as FILE_DIRECTORY_INFORMATION.
+        MASK, when it is not NULL, is a pattern with * and ?."""
+        f = self.open_file(handle)
+        if f is None or not f.is_dir:
+            return self.io_status(iosb, STATUS_INVALID_HANDLE, 0)
+        if info_class != 1:
+            return self.io_status(iosb, STATUS_INVALID_PARAMETER, 0)
+        if restart & 0xFF or f.entries is None:
+            pattern = self.ansi_string(mask) if mask else "*"
+            f.entries = [n for n in sorted(os.listdir(f.path))
+                         if fnmatch.fnmatchcase(n.lower(), pattern.lower())]
+            f.next_entry = 0
+        if f.next_entry >= len(f.entries):
+            return self.io_status(iosb, STATUS_NO_MORE_FILES, 0)
+        name = f.entries[f.next_entry]
+        encoded = name.encode("latin-1", "replace")
+        info = self.file_info(os.path.join(f.path, name))
+        times = info[:32]
+        size, alloc = struct.unpack("<qq", info[40:48] + info[32:40])
+        attrs = struct.unpack("<I", info[48:52])[0]
+        data = struct.pack("<II", 0, 0) + times + struct.pack(
+            "<qqII", size, alloc, attrs, len(encoded)) + encoded
+        if len(data) > length:
+            return self.io_status(iosb, STATUS_BUFFER_OVERFLOW, 0)
+        f.next_entry += 1
+        self.write(buf, data)
+        return self.io_status(iosb, STATUS_SUCCESS, len(data))
+
+    def k_NtQueryVolumeInformationFile(self, args, handle, iosb, buf, length,
+                                       info_class, *_):
+        """Give the size of the volume of a file (FileFsSizeInformation): the
+        host disk, in 16 KB clusters of 512-byte sectors, as on FATX."""
+        f = self.open_file(handle)
+        if f is None:
+            return self.io_status(iosb, STATUS_INVALID_HANDLE, 0)
+        if info_class != 3 or length < 24:
+            return self.io_status(iosb, STATUS_INVALID_PARAMETER, 0)
+        usage = shutil.disk_usage(f.path)
+        cluster = 16384
+        self.write(buf, struct.pack("<qqII", usage.total // cluster,
+                                    usage.free // cluster, cluster // 512, 512))
+        return self.io_status(iosb, STATUS_SUCCESS, 24)
+
     def open_file(self, handle):
         """Return the OpenFile of HANDLE, or None."""
         f = self.handles.get(handle)
@@ -875,7 +925,8 @@ class Kernel:
 
     def k_NtSetInformationFile(self, args, handle, iosb, buf, length,
                                info_class, *_):
-        """Set the position, the size or the name of a file, or delete it."""
+        """Set the position, the size, the times, the attributes or the name of
+        a file, or delete it."""
         f = self.open_file(handle)
         if f is None:
             return self.io_status(iosb, STATUS_INVALID_HANDLE, 0)
@@ -887,6 +938,15 @@ class Kernel:
             if f.is_dir and os.listdir(f.path):
                 return self.io_status(iosb, STATUS_DIRECTORY_NOT_EMPTY, 0)
             f.delete_on_close = bool(self.read(buf, 1)[0])
+        elif info_class == 4:  # FileBasicInformation
+            times = struct.unpack("<qqqq", self.read(buf, 32))
+            attrs = struct.unpack("<I", self.read(buf + 32, 4))[0]
+            if times[1] > 0 and times[2] > 0:
+                os.utime(f.path, ((times[1] - NT_EPOCH) / 1e7,
+                                  (times[2] - NT_EPOCH) / 1e7))
+            if attrs:
+                mode = os.stat(f.path).st_mode
+                os.chmod(f.path, mode & ~0o222 if attrs & 1 else mode | 0o200)
         elif info_class == 10:  # FileRenameInformation
             _, _, name = struct.unpack("<B3sI", self.read(buf, 8))
             target = self.host_path(self.ansi_string(buf + 8))

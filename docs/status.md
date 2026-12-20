@@ -11,9 +11,12 @@ These parts are not in the SDK at this time:
   program can make kernel threads with `PsCreateSystemThreadEx`, but two
   threads must not call the C library at the same time. There is no
   thread-local storage.
-- **C++.** The sysroot has no libc++ at this time.
-- **Directories.** `opendir` and `readdir` are not there.
-  `NtQueryDirectoryFile` is in the kernel interface.
+- **C++ threads.** libc++ has no `std::thread` and no `std::mutex`.
+  Refer to [Using the SDK](using.md).
+- **Random device.** libc++ has no `std::random_device`, because the
+  kernel has no source of random data.
+- **Links.** The FATX file system has no links. `link` and `symlink`
+  set `ENOSYS`.
 - **One step to an XBE.** clang makes a PE program, and `pe2xbe.py`
   makes the XBE. A clang driver for the Xbox will do both steps.
 - **Signatures.** The XBE is not signed. A retail Xbox with the original

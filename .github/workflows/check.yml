@@ -3,6 +3,10 @@
 #
 # The workflow runs for each pull request and each push to main. A change
 # to the documentation only does not start it.
+#
+# clang comes from clang-retro/llvm's llvm-prebuilt release, which holds the
+# LLVM tools built from recent commits of its main branch. The newest Linux
+# one is used, with compiler-rt and the C++ libraries from the same commit.
 name: check
 on:
   push:
@@ -46,7 +50,7 @@ jobs:
           python3 tools/gen-xboxkrnl.py
           git diff --exit-code include/xboxkrnl/exports.h kernel/xboxkrnl.def
 
-  # Build the sysroot with the nightly toolchain and run the tests.
+  # Build the sysroot with the newest LLVM tools and run the tests.
   test:
     needs: lint
     runs-on: ubuntu-24.04
@@ -59,15 +63,27 @@ jobs:
           python-version: '3.12'
       - name: Install meson, ninja and unicorn
         run: pip install meson ninja unicorn
-      - name: Install the clang-retro toolchain
+      - name: Get clang
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL https://clang-retro.github.io/install.sh | sh -s -- -p "$HOME/cr" atari
+          asset=$(gh api repos/clang-retro/llvm/releases/tags/llvm-prebuilt --jq \
+            '[.assets[] | select(.name | startswith("llvm-linux-"))] | sort_by(.created_at) | last | .name')
+          echo "Using $asset"
+          gh release download llvm-prebuilt -R clang-retro/llvm -p "$asset" -O llvm.tar.zst
+          mkdir -p "$HOME/cr"
+          tar --zstd -xf llvm.tar.zst -C "$HOME/cr"
+          rm llvm.tar.zst
           echo "$HOME/cr/bin" >> "$GITHUB_PATH"
-      - name: Get picolibc and compiler-rt
+          sha=${asset#llvm-linux-}
+          echo "LLVM_SHA=${sha%%-*}" >> "$GITHUB_ENV"
+      - name: Get picolibc, compiler-rt and the C++ libraries
         run: |
           git clone --depth 1 --branch "$PICOLIBC_REF" https://github.com/clang-retro/picolibc "$RUNNER_TEMP/picolibc"
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/clang-retro/llvm "$RUNNER_TEMP/llvm"
-          git -C "$RUNNER_TEMP/llvm" sparse-checkout set compiler-rt cmake llvm/cmake
+          git init -q "$RUNNER_TEMP/llvm"
+          git -C "$RUNNER_TEMP/llvm" sparse-checkout set compiler-rt cmake llvm/cmake llvm/utils/llvm-lit runtimes libcxx libcxxabi libunwind libc/shared libc/src/__support libc/hdr libc/include/llvm-libc-macros libc/include/llvm-libc-types third-party/benchmark
+          git -C "$RUNNER_TEMP/llvm" fetch -q --depth 1 --filter=blob:none https://github.com/clang-retro/llvm "$LLVM_SHA"
+          git -C "$RUNNER_TEMP/llvm" checkout -q FETCH_HEAD
       - name: Build the sysroot
         run: |
           BIN="$HOME/cr/bin" LLVM_SRC="$RUNNER_TEMP/llvm" PICOLIBC_SRC="$RUNNER_TEMP/picolibc" \

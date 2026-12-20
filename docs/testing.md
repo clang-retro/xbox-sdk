@@ -32,8 +32,9 @@ size of each export. The model does these kernel calls:
   `ExAllocatePool(WithTag)` and the functions that free them.
 - Files: `NtCreateFile`, `NtOpenFile`, `NtReadFile`, `NtWriteFile`,
   `NtClose`, `NtQueryInformationFile`, `NtSetInformationFile`,
-  `NtQueryFullAttributesFile`, `NtDeleteFile`, `IoCreateSymbolicLink`
-  and `IoDeleteSymbolicLink`.
+  `NtQueryFullAttributesFile`, `NtDeleteFile`, `NtQueryDirectoryFile`,
+  `NtQueryVolumeInformationFile`, `IoCreateSymbolicLink` and
+  `IoDeleteSymbolicLink`.
 - Time: `KeQuerySystemTime`, `KeQueryPerformanceCounter`,
   `KeQueryPerformanceFrequency`, `KeQueryInterruptTime`,
   `KeDelayExecutionThread`, `RtlTimeToTimeFields`.
@@ -60,8 +61,9 @@ memory access.
 ## The tests
 
 `tests/run-tests.sh` builds `tests/libc-test.c` at `-O0`, `-O2` and
-`-Os`, and the examples. It makes XBEs of them, checks them with
-`xbeinfo.py`, and runs them in the model.
+`-Os`, `tests/cxx26.cpp` and `tests/files.cpp` at `-O0` and `-O2`, and
+the examples. It makes XBEs of them, checks them with `xbeinfo.py`, and
+runs them in the model.
 
 ```sh
 CC=/path/to/bin/clang CFG=/path/to/bin/xbox.cfg sh tests/run-tests.sh
@@ -70,6 +72,18 @@ CC=/path/to/bin/clang CFG=/path/to/bin/xbox.cfg sh tests/run-tests.sh
 `libc-test.c` checks the formatted output, 64-bit division, `libm`,
 `setjmp`, the heap, `qsort`, files and directories, paths, the time
 functions, a kernel thread and a wait for it.
+
+`cxx26.cpp` is a C++26 test (`-std=c++2c`). It checks pack indexing,
+placeholder variables, `= delete` with a reason, `constexpr` placement
+`new`, `std::format`, the ranges views (`zip`, `enumerate`, `concat`,
+`cartesian_product`, `chunk_by`), coroutines, exceptions through
+coroutines and through frames with destructors, RTTI, `std::flat_map`,
+`std::expected`, `std::mdspan`, saturation arithmetic and
+`std::function_ref`.
+
+`files.cpp` checks `<filesystem>` and `<fstream>`: it makes, reads,
+copies and lists files and directories, reads the file size and the
+current directory, makes absolute paths and removes a directory tree.
 
 ## The check workflow
 
