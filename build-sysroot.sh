@@ -3,20 +3,23 @@
 # Copyright (c) 2026 clang-retro contributors
 #
 # Build the i686-xbox sysroot: picolibc with its Xbox layer, the
-# compiler-rt builtins, the Xbox kernel headers and the kernel import
-# library (libxboxkrnl.a), all for the Pentium III of the Xbox.
+# compiler-rt builtins, the Xbox kernel headers, the kernel import
+# library (libxboxkrnl.a) and the C++ libraries (libc++, libc++abi and
+# libunwind), all for the Pentium III of the Xbox.
 #
 #   BIN=... LLVM_SRC=... PICOLIBC_SRC=... ./build-sysroot.sh OUT
 #
 #   BIN           directory with clang, llvm-ar, llvm-dlltool and the other
 #                 LLVM tools
-#   LLVM_SRC      clang-retro/llvm checkout (compiler-rt)
+#   LLVM_SRC      clang-retro/llvm checkout (compiler-rt and the C++
+#                 libraries)
 #   PICOLIBC_SRC  clang-retro/picolibc checkout
 #   WORK          build directory (default: ./build-xbox)
 #
-# OUT gets include/ (picolibc and xboxkrnl/), lib/libc.a, lib/libm.a,
-# lib/libclang_rt.builtins.a, lib/libxboxkrnl.a, share/xbox-sdk/ (the XBE
-# tools) and share/licenses/. Everything in it can be redistributed.
+# OUT gets include/ (picolibc, xboxkrnl/ and c++/v1/), lib/libc.a,
+# lib/libm.a, lib/libclang_rt.builtins.a, lib/libxboxkrnl.a, lib/libc++.a,
+# lib/libc++abi.a, lib/libunwind.a, share/xbox-sdk/ (the XBE tools) and
+# share/licenses/. Everything in it can be redistributed.
 set -e
 out=${1:?usage: build-sysroot.sh OUT}
 : "${BIN:?set BIN}" "${LLVM_SRC:?set LLVM_SRC}" "${PICOLIBC_SRC:?set PICOLIBC_SRC}"
@@ -35,7 +38,8 @@ meson setup "$WORK/picolibc" "$PICOLIBC_SRC" \
   --cross-file "$PICOLIBC_SRC/scripts/cross-clang-i686-xbox.txt" \
   -Dc_std=c11 -Dos-xbox=true -Dinitfini-array=false -Dmultilib=false \
   -Dpicocrt=false -Dsemihost=false -Dtests=false -Dposix-console=true \
-  -Dsingle-thread=true -Dthread-local-storage=false -Dspecsdir=none \
+  -Dsingle-thread=false -Dthread-local-storage=true \
+  -Dthread-local-storage-api=false -Dspecsdir=none \
   -Dmb-capable=true -Dio-long-long=true -Dio-pos-args=true \
   --prefix="$WORK/picolibc-install" >"$WORK/picolibc.log" 2>&1 ||
   { tail -20 "$WORK/picolibc.log"; exit 1; }
@@ -68,6 +72,9 @@ cp "$(find "$WORK/builtins/lib" -name 'libclang_rt.builtins*.a' | head -n 1)" \
 # The kernel headers and the import library, from kernel/xboxkrnl.spec.
 cp -R "$here/include/." "$out/include/"
 llvm-dlltool -m i386 -d "$here/kernel/xboxkrnl.def" -l "$out/lib/libxboxkrnl.a"
+
+# The C++ libraries.
+WORK=$WORK/cxx sh "$here/scripts/build-cxx.sh" "$out"
 
 # The XBE tools: pe2xbe.py, xbeinfo.py and xbe-run.py, with their modules
 # and the export list.

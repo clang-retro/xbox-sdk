@@ -8,7 +8,8 @@
 #
 #   CC=.../bin/clang CFG=.../xbox.cfg tests/run-tests.sh [OUT]
 #
-# CC is clang from the clang-retro toolchain. CFG is the xbox.cfg config
+# CC is clang from the clang-retro toolchain. The C++26, file system and
+# thread tests use clang++ next to it. CFG is the xbox.cfg config
 # file next to it, or another one with the sysroot in its --sysroot line.
 # OUT (default ./tests-out) gets the programs and their output.
 set -e
@@ -25,9 +26,11 @@ ok() { echo "ok   $*"; }
 # Print a line for a check that failed and record the failure.
 bad() { echo "FAIL $*"; fail=1; }
 
-# Build $1.c as $2.xbe with the options in $3.
+# Build $1.c (or $1.cpp, with clang++) as $2.xbe with the options in $3.
 build() {
-  if $CC --config="$CFG" $3 -Wall -Wextra -Werror "$here/$1.c" -o "$out/$2.exe" &&
+  src=$here/$1.c cc=$CC
+  [ -f "$here/$1.cpp" ] && src=$here/$1.cpp cc=${CC%clang}clang++
+  if $cc --config="$CFG" $3 -Wall -Wextra -Werror "$src" -o "$out/$2.exe" &&
      python3 "$here/tools/pe2xbe.py" "$out/$2.exe" -o "$out/$2.xbe" &&
      python3 "$here/tools/xbeinfo.py" "$out/$2.xbe" >"$out/$2.info"; then
     ok "build $2"
@@ -50,6 +53,14 @@ run() {
 for opt in -O0 -O2 -Os; do
   build tests/libc-test "libc-test$opt" "$opt"
   run "libc-test$opt" "done 0 failures"
+done
+for opt in -O0 -O2; do
+  build tests/cxx26 "cxx26$opt" "$opt -std=c++2c"
+  run "cxx26$opt" "cxx26: ALL PASSED (0 failures)"
+  build tests/files "files$opt" "$opt -std=c++2c"
+  run "files$opt" "files: ALL PASSED (0 failures)"
+  build tests/threads "threads$opt" "$opt -std=c++2c"
+  run "threads$opt" "threads: ALL PASSED (0 failures)"
 done
 build examples/hello hello -Os
 run hello "Hello, world!"

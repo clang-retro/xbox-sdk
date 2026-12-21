@@ -20,6 +20,7 @@ drive). The exit status is 0 when the program goes back to the dashboard
 
 import argparse
 import datetime
+import fnmatch
 import os
 import shutil
 import struct
@@ -49,7 +50,10 @@ PERF_FREQUENCY = 733333333
 NT_EPOCH = 116444736000000000
 
 STATUS_SUCCESS = 0
+STATUS_NO_MORE_FILES = 0x80000006
+STATUS_BUFFER_OVERFLOW = 0x80000005
 STATUS_TIMEOUT = 0x102
+STATUS_MUTANT_NOT_OWNED = 0xC0000046
 STATUS_END_OF_FILE = 0xC0000011
 STATUS_NO_SUCH_FILE = 0xC000000F
 STATUS_INVALID_HANDLE = 0xC0000008
@@ -82,11 +86,36 @@ class Thread:
         self.handle = handle
         self.context = context
         self.done = False
-        self.wait = None  # A function that returns True when it can run.
+        # None, or a function that returns a false value while the thread
+        # waits. When it can run, the function returns True (the thread
+        # gets the status that block() set) or the status of the wait.
+        self.wait = None
+        self.deadline = None  # The clock value at which a wait times out.
+        self.kthread = 0  # The fake KTHREAD address (KeGetCurrentThread).
+        self.stack = None  # (base, size) of its stack.
         self.start = None  # (EIP, ESP) of a thread that has not run.
         # Registers to set when the thread runs again: a register write in
         # a hook is not in the context that Unicorn saves.
         self.pending = {}
+
+
+class Event:
+    """Hold a kernel event: a notification (manual reset) event or a
+    synchronization (auto-reset) event."""
+
+    def __init__(self, auto_reset, state):
+        """Keep the kind and the first state."""
+        self.auto_reset = auto_reset
+        self.state = state
+
+
+class Mutant:
+    """Hold a kernel mutant: its owner thread and how often it holds it."""
+
+    def __init__(self):
+        """Make a free mutant."""
+        self.owner = None
+        self.count = 0
 
 
 class OpenFile:
@@ -98,6 +127,8 @@ class OpenFile:
         self.is_dir = is_dir
         self.fobj = fobj
         self.delete_on_close = False
+        self.entries = None  # The names of a directory, for its queries.
+        self.next_entry = 0
 
 
 def c_format(fmt, next_arg, read_string):
@@ -196,6 +227,7 @@ class Kernel:
         self.vm_next = VM_BASE
         self.contig_next = CONTIG_BASE
         self.threads = []
+        self.free_stacks = []  # (base, size) of the stacks of ended threads
         self.current = None
         self.clock = 0
         self.ticks = 0
@@ -319,8 +351,18 @@ class Kernel:
 
         When START returns, the thread ends.
         """
-        stack = self.vm_alloc(stack_size)
-        sp = stack + xbelib.align(stack_size, 0x10000)
+        size = xbelib.align(stack_size, 0x10000)
+        # Use again the stack of a thread that ended, if one is large
+        # enough: the model has no NtFreeVirtualMemory.
+        for i, (base, n) in enumerate(self.free_stacks):
+            if n >= size:
+                stack, size = self.free_stacks.pop(i)
+                break
+        else:
+            stack = self.vm_alloc(size)
+            if not stack:
+                raise Stop("error", "no memory for the stack of a thread")
+        sp = stack + size
         frame = struct.pack("<I", THREAD_EXIT) + b"".join(
             struct.pack("<I", a) for a in args)
         sp -= len(frame)
@@ -330,7 +372,9 @@ class Kernel:
         handle = self.new_handle("thread")
         # The thread gets its registers when it first runs.
         t = Thread(handle, None)
+        t.kthread = 0xC0000000 + 0x200 * len(self.threads)
         t.start = (start, sp)
+        t.stack = (stack, size)
         self.handles[handle] = t
         self.threads.append(t)
         return t
@@ -346,20 +390,35 @@ class Kernel:
         """Run the next thread that can run, after the current one."""
         if self.current is not None and not self.current.done:
             self.current.context = self.uc.context_save()
-        runnable = [t for t in self.threads if not t.done and
-                    (t.wait is None or t.wait())]
-        if not runnable:
-            if not any(not t.done for t in self.threads):
-                raise Stop("error", "all of the threads ended")
-            raise Stop("error", "all of the threads wait (deadlock)")
-        # Round robin: the first runnable thread after the current one.
+        # Round robin: the first thread after the current one that can run.
+        # The wait function of a thread runs only when the thread is next
+        # in turn, because it may take the object that the thread waits on.
         order = self.threads
         i = order.index(self.current) if self.current in order else -1
-        for k in range(1, len(order) + 1):
-            t = order[(i + k) % len(order)]
-            if t in runnable:
+        while True:
+            for k in range(1, len(order) + 1):
+                t = order[(i + k) % len(order)]
+                if t.done:
+                    continue
+                ready = True if t.wait is None else t.wait()
+                if ready is not False and ready is not None:
+                    break
+            else:
+                t = None
+            if t is not None:
                 break
+            if not any(not t.done for t in self.threads):
+                raise Stop("error", "all of the threads ended")
+            # All threads wait. Move the clock to the first time-out.
+            deadlines = [t.deadline for t in self.threads
+                         if not t.done and t.deadline is not None]
+            if not deadlines:
+                raise Stop("error", "all of the threads wait (deadlock)")
+            self.clock = max(self.clock, min(deadlines))
+        if ready is not True:
+            t.pending[X.UC_X86_REG_EAX] = ready
         t.wait = None
+        t.deadline = None
         self.current = t
         self.resume(t)
 
@@ -419,7 +478,10 @@ class Kernel:
                 args = regs[:nbytes // 4] + stack
                 pop = max(0, nbytes - 8)
             else:
-                args = [self.u32(esp + 4 + 4 * i)
+                # Up to 8 words for the variadic functions. The words past
+                # the arguments may be past the top of the stack.
+                args = [self.u32(esp + 4 + 4 * i) if i < nbytes // 4
+                        else self.try_u32(esp + 4 + 4 * i)
                         for i in range(max(nbytes // 4, 8))]
                 pop = nbytes if e.kind == "stdcall" else 0
             # The handler may switch to another thread: then it returns
@@ -446,6 +508,7 @@ class Kernel:
     def end_thread(self):
         """End the current thread and run another."""
         self.current.done = True
+        self.free_stacks.append(self.current.stack)
         self.switch()
 
     def run(self, timeout):
@@ -729,24 +792,119 @@ class Kernel:
         self.end_thread()
 
     def k_NtWaitForSingleObject(self, args, handle, alertable, timeout, *_):
-        """Wait for a thread to end."""
+        """Wait for a thread, an event or a mutant."""
         return self.wait_for(handle, timeout)
 
     def k_NtWaitForSingleObjectEx(self, args, handle, mode, alertable,
                                   timeout, *_):
-        """Wait for a thread to end."""
+        """Wait for a thread, an event or a mutant."""
         return self.wait_for(handle, timeout)
 
+    def take(self, obj, thread):
+        """Take OBJ for THREAD if it is signaled. Return True if taken."""
+        if isinstance(obj, Thread):
+            return obj.done
+        if isinstance(obj, Event):
+            if not obj.state:
+                return False
+            if obj.auto_reset:
+                obj.state = False
+            return True
+        if obj.owner is not None and obj.owner is not thread:
+            return False
+        obj.owner = thread
+        obj.count += 1
+        return True
+
     def wait_for(self, handle, timeout):
-        """Wait for the thread HANDLE. Return the status, or None."""
-        t = self.handles.get(handle)
-        if not isinstance(t, Thread):
+        """Wait for the object HANDLE. Return the status, or None.
+
+        A negative TIMEOUT is a time from now in 100 ns units; zero tests
+        the object. The model does not support an absolute time: it tests
+        the object.
+        """
+        obj = self.handles.get(handle)
+        if not isinstance(obj, (Thread, Event, Mutant)):
             return STATUS_INVALID_HANDLE
-        if t.done:
+        cur = self.current
+        if self.take(obj, cur):
             return STATUS_SUCCESS
-        if timeout and struct.unpack("<q", self.read(timeout, 8))[0] == 0:
-            return STATUS_TIMEOUT
-        return self.block(lambda: t.done, STATUS_SUCCESS)
+        deadline = None
+        if timeout:
+            v = struct.unpack("<q", self.read(timeout, 8))[0]
+            if v >= 0:
+                return STATUS_TIMEOUT
+            deadline = self.clock + (-v * PERF_FREQUENCY + 9999999) // 10000000
+
+        def ready():
+            if self.take(obj, cur):
+                return STATUS_SUCCESS
+            if deadline is not None and self.clock >= deadline:
+                return STATUS_TIMEOUT
+            return False
+
+        cur.deadline = deadline
+        return self.block(ready, STATUS_SUCCESS)
+
+    def k_KeGetCurrentThread(self, args, *_):
+        """Return the fake KTHREAD address of the current thread."""
+        return self.current.kthread
+
+    def k_NtCreateEvent(self, args, handle_ptr, attributes, event_type,
+                        state, *_):
+        """Make an event: type 0 is a notification event, 1 a
+        synchronization event."""
+        self.put32(handle_ptr, self.new_handle(
+            Event(event_type & 0xFF == 1, bool(state & 0xFF))))
+        return STATUS_SUCCESS
+
+    def k_NtSetEvent(self, args, handle, previous_ptr, *_):
+        """Signal an event."""
+        e = self.handles.get(handle)
+        if not isinstance(e, Event):
+            return STATUS_INVALID_HANDLE
+        if previous_ptr:
+            self.put32(previous_ptr, int(e.state))
+        e.state = True
+        return STATUS_SUCCESS
+
+    def k_NtClearEvent(self, args, handle, *_):
+        """Reset an event."""
+        e = self.handles.get(handle)
+        if not isinstance(e, Event):
+            return STATUS_INVALID_HANDLE
+        e.state = False
+        return STATUS_SUCCESS
+
+    def k_NtCreateMutant(self, args, handle_ptr, attributes, owner, *_):
+        """Make a mutant, held by the current thread if OWNER."""
+        m = Mutant()
+        if owner & 0xFF:
+            m.owner = self.current
+            m.count = 1
+        self.put32(handle_ptr, self.new_handle(m))
+        return STATUS_SUCCESS
+
+    def k_NtReleaseMutant(self, args, handle, previous_ptr, *_):
+        """Release a mutant that the current thread holds."""
+        m = self.handles.get(handle)
+        if not isinstance(m, Mutant):
+            return STATUS_INVALID_HANDLE
+        if m.owner is not self.current:
+            return STATUS_MUTANT_NOT_OWNED
+        if previous_ptr:
+            self.put32(previous_ptr, (1 - m.count) & 0xFFFFFFFF)
+        m.count -= 1
+        if m.count == 0:
+            m.owner = None
+        return STATUS_SUCCESS
+
+    def try_u32(self, addr):
+        """Return the 32-bit word at ADDR, or 0 if it is not mapped."""
+        try:
+            return self.u32(addr)
+        except unicorn.UcError:
+            return 0
 
     def block(self, ready, status):
         """Make the current thread wait until READY() is true.
@@ -822,6 +980,51 @@ class Kernel:
         return self.k_NtCreateFile(args, handle_ptr, access, attributes, iosb,
                                    0, 0, share, 1, options)
 
+    def k_NtQueryDirectoryFile(self, args, handle, event, apc, ctx, iosb, buf,
+                               length, info_class, mask, restart, *_):
+        """Give the next entry of a directory as FILE_DIRECTORY_INFORMATION.
+        MASK, when it is not NULL, is a pattern with * and ?."""
+        f = self.open_file(handle)
+        if f is None or not f.is_dir:
+            return self.io_status(iosb, STATUS_INVALID_HANDLE, 0)
+        if info_class != 1:
+            return self.io_status(iosb, STATUS_INVALID_PARAMETER, 0)
+        if restart & 0xFF or f.entries is None:
+            pattern = self.ansi_string(mask) if mask else "*"
+            f.entries = [n for n in sorted(os.listdir(f.path))
+                         if fnmatch.fnmatchcase(n.lower(), pattern.lower())]
+            f.next_entry = 0
+        if f.next_entry >= len(f.entries):
+            return self.io_status(iosb, STATUS_NO_MORE_FILES, 0)
+        name = f.entries[f.next_entry]
+        encoded = name.encode("latin-1", "replace")
+        info = self.file_info(os.path.join(f.path, name))
+        times = info[:32]
+        size, alloc = struct.unpack("<qq", info[40:48] + info[32:40])
+        attrs = struct.unpack("<I", info[48:52])[0]
+        data = struct.pack("<II", 0, 0) + times + struct.pack(
+            "<qqII", size, alloc, attrs, len(encoded)) + encoded
+        if len(data) > length:
+            return self.io_status(iosb, STATUS_BUFFER_OVERFLOW, 0)
+        f.next_entry += 1
+        self.write(buf, data)
+        return self.io_status(iosb, STATUS_SUCCESS, len(data))
+
+    def k_NtQueryVolumeInformationFile(self, args, handle, iosb, buf, length,
+                                       info_class, *_):
+        """Give the size of the volume of a file (FileFsSizeInformation): the
+        host disk, in 16 KB clusters of 512-byte sectors, as on FATX."""
+        f = self.open_file(handle)
+        if f is None:
+            return self.io_status(iosb, STATUS_INVALID_HANDLE, 0)
+        if info_class != 3 or length < 24:
+            return self.io_status(iosb, STATUS_INVALID_PARAMETER, 0)
+        usage = shutil.disk_usage(f.path)
+        cluster = 16384
+        self.write(buf, struct.pack("<qqII", usage.total // cluster,
+                                    usage.free // cluster, cluster // 512, 512))
+        return self.io_status(iosb, STATUS_SUCCESS, 24)
+
     def open_file(self, handle):
         """Return the OpenFile of HANDLE, or None."""
         f = self.handles.get(handle)
@@ -875,7 +1078,8 @@ class Kernel:
 
     def k_NtSetInformationFile(self, args, handle, iosb, buf, length,
                                info_class, *_):
-        """Set the position, the size or the name of a file, or delete it."""
+        """Set the position, the size, the times, the attributes or the name of
+        a file, or delete it."""
         f = self.open_file(handle)
         if f is None:
             return self.io_status(iosb, STATUS_INVALID_HANDLE, 0)
@@ -887,6 +1091,15 @@ class Kernel:
             if f.is_dir and os.listdir(f.path):
                 return self.io_status(iosb, STATUS_DIRECTORY_NOT_EMPTY, 0)
             f.delete_on_close = bool(self.read(buf, 1)[0])
+        elif info_class == 4:  # FileBasicInformation
+            times = struct.unpack("<qqqq", self.read(buf, 32))
+            attrs = struct.unpack("<I", self.read(buf + 32, 4))[0]
+            if times[1] > 0 and times[2] > 0:
+                os.utime(f.path, ((times[1] - NT_EPOCH) / 1e7,
+                                  (times[2] - NT_EPOCH) / 1e7))
+            if attrs:
+                mode = os.stat(f.path).st_mode
+                os.chmod(f.path, mode & ~0o222 if attrs & 1 else mode | 0o200)
         elif info_class == 10:  # FileRenameInformation
             _, _, name = struct.unpack("<B3sI", self.read(buf, 8))
             target = self.host_path(self.ansi_string(buf + 8))
