@@ -25,6 +25,15 @@ python3 tools/xbe-run.py default.xbe      # run it without an Xbox
 Copy `default.xbe` to an Xbox that runs unsigned programs, or open it in
 an emulator.
 
+To start a CMake project, use the [CMake template](https://github.com/clang-retro/cmake-template):
+
+```sh
+cmake -B build -DCLANG_RETRO_TARGET=xbox
+cmake --build build
+```
+
+Refer to [Start a CMake project](docs/cmake.md).
+
 ## Documentation
 
 - [Using the SDK](docs/using.md)

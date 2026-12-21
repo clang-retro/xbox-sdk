@@ -21,6 +21,7 @@ extra:
 
 nav:
   - "Home": index.md
+  - "Start a CMake project": cmake.md
   - "Using the SDK": using.md
   - "The kernel interface": kernel.md
   - "The XBE format and pe2xbe": xbe.md
