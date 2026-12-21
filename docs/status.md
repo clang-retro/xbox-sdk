@@ -7,12 +7,10 @@ These parts are not in the SDK at this time:
   itself.
 - **Sound, controllers and network.** There are no libraries for the
   audio processor, the USB controllers or the network adapter.
-- **Threads in the C library.** picolibc is built for one thread. A
-  program can make kernel threads with `PsCreateSystemThreadEx`, but two
-  threads must not call the C library at the same time. There is no
-  thread-local storage.
-- **C++ threads.** libc++ has no `std::thread` and no `std::mutex`.
-  Refer to [Using the SDK](using.md).
+- **Threads that the C library did not make.** Use `thrd_create` or
+  `std::thread`. A thread that a program makes with
+  `PsCreateSystemThreadEx` can call the C library, but its
+  `thread_local` objects are destroyed only when the program ends.
 - **Random device.** libc++ has no `std::random_device`, because the
   kernel has no source of random data.
 - **Links.** The FATX file system has no links. `link` and `symlink`

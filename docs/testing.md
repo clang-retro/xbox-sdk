@@ -39,9 +39,13 @@ size of each export. The model does these kernel calls:
   `KeQueryPerformanceFrequency`, `KeQueryInterruptTime`,
   `KeDelayExecutionThread`, `RtlTimeToTimeFields`.
 - Threads: `PsCreateSystemThread(Ex)`, `PsTerminateSystemThread`,
-  `NtWaitForSingleObject(Ex)` on a thread, `NtYieldExecution`, and the
-  `Interlocked` functions. The threads run one at a time. A thread runs
-  until it waits or ends.
+  `KeGetCurrentThread`, `NtYieldExecution`, and the `Interlocked`
+  functions. The threads run one at a time. A thread runs until it waits
+  or ends. The stack of a thread that ended is used again.
+- Synchronization: `NtCreateEvent`, `NtSetEvent`, `NtClearEvent`,
+  `NtCreateMutant`, `NtReleaseMutant`, and `NtWaitForSingleObject(Ex)`
+  on a thread, an event or a mutant, with a time limit. When all threads
+  wait, the clock goes on to the first time limit.
 
 A call to another export stops the program with the name of the export.
 Set the environment variable `XBE_RUN_TRACE=1` to see each kernel call.
@@ -61,8 +65,8 @@ memory access.
 ## The tests
 
 `tests/run-tests.sh` builds `tests/libc-test.c` at `-O0`, `-O2` and
-`-Os`, `tests/cxx26.cpp` and `tests/files.cpp` at `-O0` and `-O2`, and
-the examples. It makes XBEs of them, checks them with `xbeinfo.py`, and
+`-Os`, `tests/cxx26.cpp`, `tests/files.cpp` and `tests/threads.cpp` at
+`-O0` and `-O2`, and the examples. It makes XBEs of them, checks them with `xbeinfo.py`, and
 runs them in the model.
 
 ```sh
@@ -84,6 +88,11 @@ coroutines and through frames with destructors, RTTI, `std::flat_map`,
 `files.cpp` checks `<filesystem>` and `<fstream>`: it makes, reads,
 copies and lists files and directories, reads the file size and the
 current directory, makes absolute paths and removes a directory tree.
+
+`threads.cpp` checks threads, `thread_local`, mutexes, condition
+variables with and without a time limit, `std::async` and futures (also
+with an exception), atomic waits, latches, barriers, `std::jthread`,
+`std::call_once` and `std::shared_mutex`.
 
 ## The check workflow
 

@@ -106,9 +106,13 @@ python3 tools/pe2xbe.py game.exe -o default.xbe
 These parts of C++ operate: the containers and algorithms, `std::format`,
 ranges, coroutines, exceptions, RTTI, iostreams on the standard streams
 and on files, `<filesystem>` (paths such as `E:\\save\\game.dat`),
-`std::chrono::system_clock` and `std::chrono::steady_clock`. These parts
-are not there: threads (`std::thread`, `std::mutex`) and
-`std::random_device`.
+`std::chrono::system_clock`, `std::chrono::steady_clock`, and the thread
+library (`std::thread`, `std::jthread`, the mutexes, condition variables,
+futures, atomic waits, latches, barriers and `thread_local`). The Xbox
+has one processor: `std::thread::hardware_concurrency()` is 1.
+`std::random_device` is not there, because the Xbox has no source of
+random data. Seed a generator such as `std::mt19937` from
+`std::chrono::steady_clock` or from player input.
 
 ## Call the kernel
 

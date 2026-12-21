@@ -8,8 +8,8 @@
 #
 #   CC=.../bin/clang CFG=.../xbox.cfg tests/run-tests.sh [OUT]
 #
-# CC is clang from the clang-retro toolchain. The C++26 and file system
-# tests use clang++ next to it. CFG is the xbox.cfg config
+# CC is clang from the clang-retro toolchain. The C++26, file system and
+# thread tests use clang++ next to it. CFG is the xbox.cfg config
 # file next to it, or another one with the sysroot in its --sysroot line.
 # OUT (default ./tests-out) gets the programs and their output.
 set -e
@@ -59,6 +59,8 @@ for opt in -O0 -O2; do
   run "cxx26$opt" "cxx26: ALL PASSED (0 failures)"
   build tests/files "files$opt" "$opt -std=c++2c"
   run "files$opt" "files: ALL PASSED (0 failures)"
+  build tests/threads "threads$opt" "$opt -std=c++2c"
+  run "threads$opt" "threads: ALL PASSED (0 failures)"
 done
 build examples/hello hello -Os
 run hello "Hello, world!"

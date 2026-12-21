@@ -38,7 +38,8 @@ meson setup "$WORK/picolibc" "$PICOLIBC_SRC" \
   --cross-file "$PICOLIBC_SRC/scripts/cross-clang-i686-xbox.txt" \
   -Dc_std=c11 -Dos-xbox=true -Dinitfini-array=false -Dmultilib=false \
   -Dpicocrt=false -Dsemihost=false -Dtests=false -Dposix-console=true \
-  -Dsingle-thread=true -Dthread-local-storage=false -Dspecsdir=none \
+  -Dsingle-thread=false -Dthread-local-storage=true \
+  -Dthread-local-storage-api=false -Dspecsdir=none \
   -Dmb-capable=true -Dio-long-long=true -Dio-pos-args=true \
   --prefix="$WORK/picolibc-install" >"$WORK/picolibc.log" 2>&1 ||
   { tail -20 "$WORK/picolibc.log"; exit 1; }

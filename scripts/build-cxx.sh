@@ -15,10 +15,10 @@
 #
 # The Xbox kernel has no Win32 API. With _XBOX defined, libc++ uses only
 # the C library: <filesystem> and steady_clock operate through picolibc,
-# with char paths as on DOS. These parts are not in the libraries:
-#   - threads (picolibc is built for one thread), so also no std::thread,
-#     std::mutex or std::atomic waits,
-#   - std::random_device: the kernel has no source of random numbers.
+# with char paths as on DOS. Threads use the C11 <threads.h> of picolibc,
+# on kernel threads, mutants and events. thread_local variables use
+# emulated TLS (-femulated-tls), which picolibc gives. libunwind locks its
+# cache with a spin lock (_LIBUNWIND_USE_C11_THREADS).
 #
 # Exceptions use DWARF unwind tables. libunwind is built as for bare metal:
 # the linker gives the bounds of the .eh_frame section (__eh_frame_start and
@@ -30,7 +30,7 @@ WORK=${WORK:-$PWD/build-xbox-cxx}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd) sysroot=$(cd "$sysroot" && pwd)
 target=i686-pc-windows-gnu
-flags="-march=pentium3 --sysroot=$sysroot -D_XBOX -fno-auto-import"
+flags="-march=pentium3 --sysroot=$sysroot -D_XBOX -fno-auto-import -femulated-tls"
 
 # CMake's system is Generic, because there is no Win32 API. The libraries
 # can't be linked into test programs before the sysroot has them, so CMake
@@ -44,7 +44,7 @@ cmake -G Ninja -S "$LLVM_SRC/runtimes" -B "$WORK" -Wno-dev \
   -DCMAKE_ASM_COMPILER="$BIN/clang" \
   -DCMAKE_C_COMPILER_TARGET=$target -DCMAKE_CXX_COMPILER_TARGET=$target \
   -DCMAKE_ASM_COMPILER_TARGET=$target \
-  -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags -fsized-deallocation" \
+  -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags -fsized-deallocation -D_LIBUNWIND_USE_C11_THREADS" \
   -DCMAKE_ASM_FLAGS="$flags" \
   -DCMAKE_C_COMPILER_WORKS=TRUE -DCMAKE_CXX_COMPILER_WORKS=TRUE \
   -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
@@ -52,12 +52,13 @@ cmake -G Ninja -S "$LLVM_SRC/runtimes" -B "$WORK" -Wno-dev \
   -DCMAKE_NM="$BIN/llvm-nm" \
   -DRUNTIMES_USE_LIBC=picolibc \
   -DLIBUNWIND_USE_COMPILER_RT=ON -DLIBUNWIND_ENABLE_SHARED=OFF \
-  -DLIBUNWIND_ENABLE_THREADS=OFF -DLIBUNWIND_IS_BAREMETAL=ON \
+  -DLIBUNWIND_IS_BAREMETAL=ON \
   -DLIBCXXABI_USE_COMPILER_RT=ON -DLIBCXXABI_USE_LLVM_UNWINDER=ON \
-  -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_THREADS=OFF \
+  -DLIBCXXABI_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_THREADS=ON \
+  -DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=ON \
   -DLIBCXXABI_BAREMETAL=ON -DLIBCXXABI_LIBDIR_SUFFIX="" \
   -DLIBCXX_USE_COMPILER_RT=ON -DLIBCXX_ENABLE_SHARED=OFF \
-  -DLIBCXX_ENABLE_THREADS=OFF \
+  -DLIBCXX_ENABLE_THREADS=ON -DLIBCXX_HAS_C11_THREAD_API=ON \
   -DLIBCXX_ENABLE_RANDOM_DEVICE=OFF \
   -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
   -DLIBCXX_LIBDIR_SUFFIX="" \

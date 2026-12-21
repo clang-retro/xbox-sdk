@@ -41,10 +41,14 @@ All of the files can be redistributed.
 `scripts/build-cxx.sh` builds libc++, libc++abi and libunwind with
 picolibc as the C library. The build defines `_XBOX`. With `_XBOX`,
 libc++ does not use the Win32 API, because the kernel does not have it.
-These parts are not in the libraries:
+`std::random_device` is not in the libraries, because the kernel and the
+Pentium III have no source of random data.
 
-- Threads: `std::thread`, `std::mutex` and the other thread types.
-- `std::random_device`.
+Threads use the C11 `<threads.h>` of picolibc
+(`LIBCXX_HAS_C11_THREAD_API`), which uses kernel threads, mutants and
+events. `thread_local` variables use emulated TLS (`-femulated-tls`).
+libunwind locks its cache of unwind entries with a spin lock
+(`_LIBUNWIND_USE_C11_THREADS`).
 
 `<filesystem>` uses the POSIX file and directory functions of picolibc,
 with `char` paths and drive letters, as on DOS.
@@ -58,6 +62,7 @@ keeps the section in the XBE.
 ## The picolibc build
 
 The script builds picolibc with `scripts/cross-clang-i686-xbox.txt` and
-these options: `-Dos-xbox=true`, `-Dsingle-thread=true` and
-`-Dthread-local-storage=false`. The C library is for one thread at a
-time: [Not there yet](status.md) tells more.
+these options: `-Dos-xbox=true`, `-Dsingle-thread=false` and
+`-Dthread-local-storage=true`. The C library locks its shared data with
+kernel mutants. `errno` and the other per-thread data of the C library
+use emulated TLS (`-femulated-tls` in the cross file).
